@@ -9,6 +9,7 @@
  *   O             list content registered at the index server
  *   T <content>   de-register one of your contents
  *   L             list your own registered contents
+ *   S 			   search for content to find the host
  *   Q             de-register everything and quit
  *
  * Content names are file names in the current directory (max 10 chars).
@@ -82,7 +83,7 @@ static int read_line(char *buf, int size)
 
 static void prompt(void)
 {
-	printf("\n[%s] Command (R/D/O/T/L/Q): ", myname);
+	printf("\n[%s] Command (R/D/O/T/L/S/Q): ", myname);
 	fflush(stdout);
 }
 
@@ -225,6 +226,40 @@ static void register_content(const char *content)
 	close(sd);
 }
 
+/* ---------- S: search ---------- */
+static void search_content(const char *content, struct pdu *rep) 
+{
+	struct pdu req;
+	struct pdu local_rep;
+	char sname[NAMESIZ + 1], sip[IPSIZ + 1], sport[PORTSIZ + 1];
+	int n;
+
+	if (!rep) {
+		rep = &local_rep;
+	}
+	memset(rep, 0, sizeof(*rep));
+
+	req.type = 'S';
+	memset(req.data, 0, DATASIZ);
+	put_field(req.data + OFF_PEER, myname, NAMESIZ);
+	put_field(req.data + OFF_CONTENT, content, NAMESIZ);
+	n = udp_transact(&req, LEN_NAMES, rep);
+	if (n < 0)
+		return;
+	if (rep->type == 'E') {
+		print_error(rep, n);
+		return;
+	}
+	if (rep->type != 'S' || n < LEN_ADDR) {
+		printf("Unexpected reply type '%c'\n", rep->type);
+		return;
+	}
+	get_field(sname, rep->data + OFF_PEER, NAMESIZ);
+	get_field(sip, rep->data + OFF_IP, IPSIZ);
+	get_field(sport, rep->data + OFF_PORT, PORTSIZ);
+	printf("Content server for '%s': peer '%s' at %s:%s\n", content, sname, sip, sport);
+}
+
 /* ---------- D: search + download, then register ---------- */
 static void download_content(const char *content)
 {
@@ -242,27 +277,11 @@ static void download_content(const char *content)
 		printf("You already have and serve '%s'.\n", content);
 		return;
 	}
-
-	/* 1. Ask the index server where the content is (S PDU) */
-	req.type = 'S';
-	memset(req.data, 0, DATASIZ);
-	put_field(req.data + OFF_PEER, myname, NAMESIZ);
-	put_field(req.data + OFF_CONTENT, content, NAMESIZ);
-	n = udp_transact(&req, LEN_NAMES, &rep);
-	if (n < 0)
-		return;
-	if (rep.type == 'E') {
-		print_error(&rep, n);
-		return;
-	}
-	if (rep.type != 'S' || n < LEN_ADDR) {
-		printf("Unexpected reply type '%c'\n", rep.type);
-		return;
-	}
+	
+	search_content(content, &rep);
 	get_field(sname, rep.data + OFF_PEER, NAMESIZ);
 	get_field(sip, rep.data + OFF_IP, IPSIZ);
 	get_field(sport, rep.data + OFF_PORT, PORTSIZ);
-	printf("Content server for '%s': peer '%s' at %s:%s\n", content, sname, sip, sport);
 
 	/* 2. TCP connection to the content server */
 	if ((sd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
@@ -559,7 +578,8 @@ int main(int argc, char **argv)
 	       inet_ntoa(sin.sin_addr), port);
 	printf("  R <content>  register     D <content>  download\n"
 	       "  O            list online  T <content>  de-register\n"
-	       "  L            list local   Q            quit\n");
+	       "  L            list local   S <content>  search content\n"
+		   "  Q 		   quit\n");
 
 	FD_ZERO(&afds);
 	FD_SET(0, &afds);			/* stdin */
@@ -591,7 +611,7 @@ int main(int argc, char **argv)
 				continue;
 			}
 			switch (cmd) {
-			case 'R': case 'r': case 'D': case 'd': case 'T': case 't':
+			case 'R': case 'r': case 'D': case 'd': case 'T': case 't': case 'S': case 's':
 				if (arg[0] == '\0') {
 					printf("Content name: ");
 					fflush(stdout);
@@ -602,8 +622,10 @@ int main(int argc, char **argv)
 					register_content(arg);
 				else if (cmd == 'D' || cmd == 'd')
 					download_content(arg);
-				else
+				else if (cmd == 'T' || cmd == 't')
 					deregister_content(arg);
+				else 
+					search_content(arg, NULL);
 				break;
 			case 'O': case 'o': list_online();	break;
 			case 'L': case 'l': list_local();	break;
